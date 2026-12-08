@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod art;
 mod backup;
 mod cleanup;
@@ -26,7 +28,6 @@ use sysinfo::{CpuRefreshKind, System};
 const COLS: usize = 4;
 const HISTORY: usize = 60;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-// TODO before release: put YOUR GitHub username here.
 const DISCORD_URL: &str = "https://discord.gg/EZMhgv5Bys";
 const REPO_URL: &str = "https://github.com/AceM1G1/kilonix";
 const MIN_SIZES: [(u64, &str); 5] = [
@@ -189,6 +190,7 @@ enum Message {
     CheckTimeChanged(String),
     SchedTick,
     ShowJoin(bool),
+    PlayClientOnly(usize),
     BackupOnPlayToggled(bool),
 }
 
@@ -264,6 +266,105 @@ impl App {
             async move { cleanup::scan_folder(&root, target.as_deref(), min, skip) },
             Message::ManualFound,
         )
+    }
+
+    fn do_play(&mut self, i: usize, client_only: bool) -> Task<Message> {
+        if client_only && !matches!(self.games.get(i).map(|g| &g.source), Some(Source::Steam)) {
+            self.status = "Run Main Client Only is only available for Steam games.".to_string();
+            return Task::none();
+        }
+
+                if let Some(g) = self.games.get(i).cloned() {
+                    let id = g.id();
+                    let gs = self.game_settings.get(&id).cloned().unwrap_or_default();
+                    let mut notes: Vec<String> = Vec::new();
+
+                    if gs.backup_on_play {
+                        if let Some(p) = &gs.save_path {
+                            match backup::backup_game(p, &g.name, &id, "auto") {
+                                Ok(_) => notes.push("saves backed up".to_string()),
+                                Err(e) => notes.push(format!("backup skipped: {e}")),
+                            }
+                        }
+                    }
+                    if !gs.profile_apps.is_empty() {
+                        optimizer::refresh(&mut self.sys);
+                        let pids = optimizer::pids_for_keys(&self.sys, &gs.profile_apps);
+                        if !gs.profile_close {
+                            settings::eff_add(&gs.profile_apps);
+                        }
+                        notes.push(if gs.profile_close {
+                            optimizer::close_graceful(&pids)
+                        } else {
+                            optimizer::set_efficiency(&pids, true)
+                        });
+                    }
+
+                    let result = match &g.target {
+                        LaunchTarget::SteamUri(uri) => {
+                            if client_only {
+                                match (scanner::steam_exe(), &g.app_id) {
+                                    (Some(exe), Some(id)) => {
+                                        let mut c = Command::new(exe);
+                                        c.args([
+                                            "-silent",
+                                            "-no-browser",
+                                            "-nofriendsui",
+                                            "-nochatui",
+                                            "-applaunch",
+                                            id.as_str(),
+                                        ]);
+                                        c.args(split_args(&gs.launch_args));
+                                        hide_window(&mut c);
+                                        c.spawn()
+                                    }
+                                    _ => Err(std::io::Error::new(
+                                        std::io::ErrorKind::NotFound,
+                                        "Steam was not found in a standard location",
+                                    )),
+                                }
+                            } else {
+                                let uri = steam_uri(uri, &gs.launch_args);
+                                let mut c = Command::new("cmd");
+                                c.args(["/C", "start", "", uri.as_str()]);
+                                hide_window(&mut c);
+                                c.spawn()
+                            }
+                        }
+                        LaunchTarget::Exe { path } => {
+                            let mut c = Command::new(path);
+                            c.args(split_args(&gs.launch_args));
+                            if let Some(dir) = path.parent() {
+                                c.current_dir(dir);
+                            }
+                            c.spawn()
+                        }
+                    };
+                    let close = match gs.close_mode {
+                        1 => true,
+                        2 => false,
+                        _ => self.settings.close_on_play,
+                    };
+                    match result {
+                        Ok(_) => {
+                            if close {
+                                return iced::exit();
+                            }
+                            notes.insert(
+                                0,
+                                format!(
+                                    "Launched {}{}",
+                                    g.name,
+                                    if client_only { " (Steam client only)" } else { "" }
+                                ),
+                            );
+                            self.status = notes.join(" | ");
+                        }
+                        Err(e) => self.status = format!("Could not launch {}: {e}", g.name),
+                    }
+                }
+            
+        Task::none()
     }
 
     fn hw_task(&self) -> Task<Message> {
@@ -694,66 +795,8 @@ impl App {
                     return Task::done(Message::Rescan);
                 }
             }
-            Message::Play(i) => {
-                if let Some(g) = self.games.get(i).cloned() {
-                    let id = g.id();
-                    let gs = self.game_settings.get(&id).cloned().unwrap_or_default();
-                    let mut notes: Vec<String> = Vec::new();
-
-                    if gs.backup_on_play {
-                        if let Some(p) = &gs.save_path {
-                            match backup::backup_game(p, &g.name, &id, "auto") {
-                                Ok(_) => notes.push("saves backed up".to_string()),
-                                Err(e) => notes.push(format!("backup skipped: {e}")),
-                            }
-                        }
-                    }
-                    if !gs.profile_apps.is_empty() {
-                        optimizer::refresh(&mut self.sys);
-                        let pids = optimizer::pids_for_keys(&self.sys, &gs.profile_apps);
-                        if !gs.profile_close {
-                            settings::eff_add(&gs.profile_apps);
-                        }
-                        notes.push(if gs.profile_close {
-                            optimizer::close_graceful(&pids)
-                        } else {
-                            optimizer::set_efficiency(&pids, true)
-                        });
-                    }
-
-                    let result = match &g.target {
-                        LaunchTarget::SteamUri(uri) => {
-                            let uri = steam_uri(uri, &gs.launch_args);
-                            Command::new("cmd")
-                                .args(["/C", "start", "", uri.as_str()])
-                                .spawn()
-                        }
-                        LaunchTarget::Exe { path } => {
-                            let mut c = Command::new(path);
-                            c.args(split_args(&gs.launch_args));
-                            if let Some(dir) = path.parent() {
-                                c.current_dir(dir);
-                            }
-                            c.spawn()
-                        }
-                    };
-                    let close = match gs.close_mode {
-                        1 => true,
-                        2 => false,
-                        _ => self.settings.close_on_play,
-                    };
-                    match result {
-                        Ok(_) => {
-                            if close {
-                                return iced::exit();
-                            }
-                            notes.insert(0, format!("Launched {}", g.name));
-                            self.status = notes.join(" | ");
-                        }
-                        Err(e) => self.status = format!("Could not launch {}: {e}", g.name),
-                    }
-                }
-            }
+            Message::Play(i) => return self.do_play(i, false),
+            Message::PlayClientOnly(i) => return self.do_play(i, true),
         }
         Task::none()
     }
@@ -1725,6 +1768,28 @@ impl App {
             .into(),
         );
 
+        let client_btn: Element<Message> = if g.source == Source::Steam {
+            column![
+                button(
+                    text("Run Main Client Only")
+                        .size(14)
+                        .width(Length::Fill)
+                        .align_x(iced::alignment::Horizontal::Center)
+                )
+                .on_press(Message::PlayClientOnly(i))
+                .padding([10, 24])
+                .width(Length::Fill)
+                .style(ui::ghost_btn),
+                text("Starts Steam without its web interface (no store, chat or overlay), then launches this game. Can save a few hundred MB of RAM and suits single-player games. The Steam overlay (Shift+Tab) and friend invites through it won't work; a game's own invite screen may still work. Experimental: if a game won't start, use PLAY. Needs Steam set to stay signed in.")
+                    .size(11)
+                    .color(ui::dim()),
+            ]
+            .spacing(6)
+            .into()
+        } else {
+            column![].into()
+        };
+
         container(scrollable(
             column![
                 text(&g.name).size(24),
@@ -1739,6 +1804,7 @@ impl App {
                 .padding([12, 24])
                 .width(Length::Fill)
                 .style(ui::primary_btn),
+                client_btn,
                 settings_box,
                 backup_box,
                 text("SYSTEM (LIVE)").size(12).color(dim),
@@ -2034,4 +2100,14 @@ fn open_url(u: &str) {
     if ok {
         let _ = Command::new("explorer").arg(u).spawn();
     }
+}
+
+/// Starts child processes without flashing a console window.
+fn hide_window(c: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let _ = c;
 }

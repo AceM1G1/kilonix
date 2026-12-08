@@ -266,3 +266,11 @@ pub fn epic_install_dirs() -> Vec<PathBuf> {
     }
     out
 }
+
+/// Path to steam.exe, if Steam is installed in a standard location.
+pub fn steam_exe() -> Option<PathBuf> {
+    steam_roots()
+        .into_iter()
+        .map(|r| r.join("steam.exe"))
+        .find(|p| p.exists())
+}
