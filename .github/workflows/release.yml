@@ -1,0 +1,40 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --release -p launcher
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $v = "${{ github.ref_name }}"
+          $dir = "Kilonix-$v"
+          New-Item -ItemType Directory $dir | Out-Null
+          Copy-Item target\release\kilonix.exe $dir\
+          Copy-Item README.md, LICENSE $dir\
+          Compress-Archive -Path $dir -DestinationPath "$dir.zip"
+          $hash = (Get-FileHash "$dir.zip" -Algorithm SHA256).Hash
+          "$hash  $dir.zip" | Out-File "$dir.zip.sha256.txt" -Encoding ascii
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            Kilonix-*.zip
+            Kilonix-*.zip.sha256.txt
+          prerelease: ${{ contains(github.ref_name, 'beta') }}
+          generate_release_notes: true
