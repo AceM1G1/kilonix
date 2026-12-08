@@ -258,6 +258,13 @@ pub struct Specs {
     pub disks: Vec<String>,
     pub board: String,
     pub os: String,
+    pub cpu_short: String,
+    pub cpu_short_detail: String,
+    pub ram_short: String,
+    pub gpus_short: Vec<String>,
+    pub disks_short: Vec<String>,
+    pub board_short: String,
+    pub os_short: String,
 }
 
 const SPECS_SCRIPT: &str = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ErrorActionPreference='SilentlyContinue'; \
@@ -341,6 +348,8 @@ pub fn load_specs() -> Specs {
     let mut total_bytes = 0u64;
     let mut first_kind = String::new();
     let mut first_speed = String::new();
+    let mut first_mhz = 0u64;
+    let mut first_rated = 0u64;
     let mods = jlist(v.get("ram").unwrap_or(&null));
     for m in &mods {
         let cap = jnum(m, "Capacity");
@@ -357,9 +366,11 @@ pub fn load_specs() -> Specs {
         } else {
             "speed unknown".to_string()
         };
-        if first_kind.is_empty() {
+        if first_speed.is_empty() {
             first_kind = kind.clone();
             first_speed = speed.clone();
+            first_mhz = if conf > 0 { conf } else { rated };
+            first_rated = rated;
         }
         let maker = format!("{} {}", jstr(m, "Manufacturer"), jstr(m, "PartNumber"));
         ram_modules.push(format!(
@@ -381,45 +392,75 @@ pub fn load_specs() -> Specs {
         )
     };
 
+    let ram_short = if mods.is_empty() {
+        String::new()
+    } else {
+        let gb = total_bytes / 1_073_741_824;
+        let mut r = if first_kind.is_empty() {
+            format!("{gb} GB RAM, {first_mhz} MHz")
+        } else {
+            format!("{gb} GB {first_kind}-{first_mhz}")
+        };
+        if first_rated > first_mhz && first_mhz > 0 {
+            r.push_str(&format!(" (module rated {first_rated})"));
+        }
+        r
+    };
+
     // GPUs
     let gpus: Vec<String> = jlist(v.get("gpu").unwrap_or(&null))
         .iter()
         .map(|g| format!("{} | driver {}", jstr(g, "Name"), jstr(g, "DriverVersion")))
         .collect();
 
-    // Storage
-    let disks: Vec<String> = jlist(v.get("disk").unwrap_or(&null))
+    let gpus_short: Vec<String> = jlist(v.get("gpu").unwrap_or(&null))
         .iter()
-        .map(|d| {
-            let media = match d.get("MediaType") {
-                Some(serde_json::Value::String(s)) => s.clone(),
-                Some(serde_json::Value::Number(n)) => match n.as_u64().unwrap_or(0) {
-                    3 => "HDD".to_string(),
-                    4 => "SSD".to_string(),
-                    5 => "SCM".to_string(),
-                    _ => String::new(),
-                },
-                _ => String::new(),
-            };
-            let bus = match d.get("BusType") {
-                Some(serde_json::Value::String(s)) => s.clone(),
-                Some(serde_json::Value::Number(n)) => match n.as_u64().unwrap_or(0) {
-                    17 => "NVMe".to_string(),
-                    11 => "SATA".to_string(),
-                    7 => "USB".to_string(),
-                    _ => String::new(),
-                },
-                _ => String::new(),
-            };
-            let kind = format!("{bus} {media}").trim().to_string();
-            format!("{} | {} | {}", jstr(d, "FriendlyName"), kind, fmt_size(jnum(d, "Size")))
-        })
+        .map(|g| short_name(&jstr(g, "Name")))
         .collect();
+
+    // Storage
+    let mut disks: Vec<String> = Vec::new();
+    let mut disks_short: Vec<String> = Vec::new();
+    for d in jlist(v.get("disk").unwrap_or(&null)) {
+        let media = match d.get("MediaType") {
+            Some(serde_json::Value::String(s)) => s.clone(),
+            Some(serde_json::Value::Number(n)) => match n.as_u64().unwrap_or(0) {
+                3 => "HDD".to_string(),
+                4 => "SSD".to_string(),
+                5 => "SCM".to_string(),
+                _ => String::new(),
+            },
+            _ => String::new(),
+        };
+        let bus = match d.get("BusType") {
+            Some(serde_json::Value::String(s)) => s.clone(),
+            Some(serde_json::Value::Number(n)) => match n.as_u64().unwrap_or(0) {
+                17 => "NVMe".to_string(),
+                11 => "SATA".to_string(),
+                7 => "USB".to_string(),
+                _ => String::new(),
+            },
+            _ => String::new(),
+        };
+        let kind = format!("{bus} {media}").trim().to_string();
+        let size = fmt_size(jnum(d, "Size"));
+        disks.push(format!("{} | {} | {}", jstr(d, "FriendlyName"), kind, size));
+        disks_short.push(if kind.is_empty() { size.clone() } else { format!("{kind}, {size}") });
+    }
 
     let b = v.get("board").unwrap_or(&null);
     let board = format!("{} {}", jstr(b, "Manufacturer"), jstr(b, "Product")).trim().to_string();
     let o = v.get("os").unwrap_or(&null);
     let os = format!("{} (build {})", jstr(o, "Caption"), jstr(o, "BuildNumber"));
+
+    let board_short = short_board(&jstr(b, "Manufacturer"), &jstr(b, "Product"));
+    let os_short = jstr(o, "Caption").replace("Microsoft ", "");
+    let cpu_short = short_cpu(&cpu_name);
+    let cpu_short_detail = format!(
+        "{} cores / {} threads",
+        jnum(cpu, "NumberOfCores"),
+        jnum(cpu, "NumberOfLogicalProcessors")
+    );
 
     Specs {
         ok: !cpu_name.is_empty() || !gpus.is_empty(),
@@ -431,5 +472,62 @@ pub fn load_specs() -> Specs {
         disks,
         board,
         os,
+        cpu_short,
+        cpu_short_detail,
+        ram_short,
+        gpus_short,
+        disks_short,
+        board_short,
+        os_short,
     }
+}
+
+fn short_name(name: &str) -> String {
+    name.replace("(R)", "")
+        .replace("(TM)", "")
+        .replace("(tm)", "")
+        .replace("(r)", "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn short_cpu(name: &str) -> String {
+    let mut s = short_name(name);
+    if let Some(i) = s.find('@') {
+        s.truncate(i);
+    }
+    for junk in [" CPU", " Processor", " with Radeon Graphics", " with Radeon Vega Graphics"] {
+        s = s.replace(junk, "");
+    }
+    s.split_whitespace()
+        .filter(|w| !w.to_lowercase().ends_with("-core"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn short_board(maker: &str, product: &str) -> String {
+    let m = maker.to_lowercase();
+    let maker_short = if m.contains("micro-star") {
+        "MSI".to_string()
+    } else if m.contains("asustek") {
+        "ASUS".to_string()
+    } else if m.contains("gigabyte") {
+        "Gigabyte".to_string()
+    } else if m.contains("asrock") {
+        "ASRock".to_string()
+    } else {
+        maker
+            .replace(", Ltd.", "")
+            .replace(" Co.", "")
+            .replace(" Ltd.", "")
+            .replace(" Inc.", "")
+            .replace(" INC.", "")
+            .replace(" Corporation", "")
+            .replace(',', "")
+            .trim()
+            .to_string()
+    };
+    let product_short = product.split('(').next().unwrap_or(product).trim();
+    format!("{maker_short} {product_short}").trim().to_string()
 }

@@ -122,6 +122,9 @@ struct App {
     time_text: String,
     last_auto_try: Option<Instant>,
     show_join: bool,
+    open_settings: bool,
+    open_backups: bool,
+    show_full_specs: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -190,6 +193,9 @@ enum Message {
     CheckTimeChanged(String),
     SchedTick,
     ShowJoin(bool),
+    ToggleSettings,
+    ToggleBackups,
+    ToggleFullSpecs(bool),
     PlayClientOnly(usize),
     BackupOnPlayToggled(bool),
 }
@@ -243,6 +249,9 @@ impl App {
             update_checked_at: String::new(),
             last_auto_try: None,
             show_join: false,
+            open_settings: false,
+            open_backups: false,
+            show_full_specs: false,
             logo: Handle::from_bytes(LOGO.to_vec()),
         }
     }
@@ -389,13 +398,13 @@ impl App {
     }
 
     fn subscription(&self) -> iced::Subscription<Message> {
-        // Sample only when something on screen needs it: zero cost otherwise.
-        let mut subs = Vec::new();
-        let drawer_open = self.page == Page::Library && self.selected.is_some() && !self.zen;
-        if drawer_open || self.page == Page::Performance {
-            subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick));
+        // Zen mode: nothing runs in the background at all.
+        if self.zen {
+            return iced::Subscription::none();
         }
+        let mut subs = Vec::new();
         if self.page == Page::Performance {
+            subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick));
             subs.push(iced::time::every(Duration::from_secs(3)).map(|_| Message::ProcTick));
         }
         if self.scanning_manual {
@@ -448,8 +457,25 @@ impl App {
             Message::ZenToggled(z) => {
                 self.zen = z;
                 if z {
+                    // Stop everything and free what only the monitoring tabs use.
                     self.page = Page::Library;
                     hw::stop_gpu_monitor();
+                    if self.scanning_manual {
+                        cleanup::cancel();
+                    }
+                    self.sys = System::new();
+                    self.procs.clear();
+                    self.selected_procs.clear();
+                    self.cpu_hist.clear();
+                    self.ram_hist.clear();
+                    self.gpu_hist.clear();
+                    self.gpu = None;
+                    self.cpu_temp = None;
+                    self.disks.clear();
+                    self.specs = None;
+                    self.specs_loading = false;
+                } else {
+                    return Task::done(Message::SchedTick);
                 }
             }
             Message::Page(p) => {
@@ -470,6 +496,10 @@ impl App {
                 return self.hw_task();
             }
             Message::Hw(s) => {
+                if self.zen {
+                    hw::stop_gpu_monitor();
+                    return Task::none();
+                }
                 self.cpu_temp = s.cpu_temp;
                 self.disks = s.disks;
                 if let Some(g) = s.gpu {
@@ -669,7 +699,9 @@ impl App {
             Message::ToggleProtected(v) => self.show_protected = v,
             Message::ToggleSkipPrograms(v) => self.skip_programs = v,
             Message::SpecsLoaded(s) => {
-                self.specs = Some(s);
+                if !self.zen {
+                    self.specs = Some(s);
+                }
                 self.specs_loading = false;
             }
             Message::RestoreAll => {
@@ -731,6 +763,9 @@ impl App {
                     }
                 }
             }
+            Message::ToggleSettings => self.open_settings = !self.open_settings,
+            Message::ToggleBackups => self.open_backups = !self.open_backups,
+            Message::ToggleFullSpecs(v) => self.show_full_specs = v,
             Message::OpenUrl(u) => {
                 if u.contains("YOUR-GITHUB-USERNAME") {
                     self.status = "The GitHub link is not set yet (REPO_URL in main.rs).".to_string();
@@ -778,7 +813,13 @@ impl App {
                 self.settings.close_on_play = v;
                 settings::save(&self.settings);
             }
-            Message::Select(i) => self.selected = Some(i),
+            Message::Select(i) => {
+                if self.zen {
+                    // Zen is a pure launcher: one click starts the game.
+                    return self.do_play(i, false);
+                }
+                self.selected = Some(i);
+            }
             Message::Tick => {
                 self.sys.refresh_cpu_specifics(CpuRefreshKind::new().with_cpu_usage().with_frequency());
                 self.sys.refresh_memory();
@@ -856,11 +897,19 @@ impl App {
                 .push(button("+ Add game").on_press(Message::AddManual).style(ui::ghost_btn))
                 .push(button("Rescan").on_press(Message::Rescan).style(ui::ghost_btn));
         }
-        header = header.push(
+        header = header.push(iced::widget::tooltip(
             toggler(self.zen)
                 .label("Zen mode")
                 .on_toggle(Message::ZenToggled),
-        );
+            container(
+                text("Zen mode shows only your games and stops all monitoring, scans and background update checks, to use as little CPU and RAM as possible. Click a game to launch it.")
+                    .size(12),
+            )
+            .padding(10)
+            .width(Length::Fixed(300.0))
+            .style(ui::panel),
+            iced::widget::tooltip::Position::Bottom,
+        ));
 
         let body: Element<Message> = match self.page {
             Page::Library => self.view_library(),
@@ -870,7 +919,7 @@ impl App {
         };
 
         let mut page = column![header, container(body).height(Length::Fill)].spacing(16);
-        if !self.zen {
+        if !self.zen || self.status.starts_with("Could not launch") {
             page = page.push(text(&self.status).size(13));
         }
         let base: Element<Message> = container(page).padding(20).into();
@@ -1097,7 +1146,7 @@ impl App {
                 .spacing(8)
                 .align_y(iced::Alignment::Center),
                 controls,
-                scrollable(dup_list).height(Length::Fill),
+                slim_scroll(dup_list).height(Length::Fill),
             ]
             .spacing(10),
         )
@@ -1154,7 +1203,7 @@ impl App {
                     .on_input(Message::QueryChanged)
                     .padding(8),
                 text(gone_text).size(12).color(dim),
-                scrollable(left_list).height(Length::Fill),
+                slim_scroll(left_list).height(Length::Fill),
             ]
             .spacing(10),
         )
@@ -1311,7 +1360,7 @@ impl App {
         ]
         .spacing(6);
 
-        container(scrollable(
+        container(slim_scroll(
             column![
                 header,
                 text("A lightweight game library and PC optimizer. This is an early beta: please report anything odd.")
@@ -1360,15 +1409,22 @@ impl App {
             );
         }
 
-        let heading = row![
+        let mut heading = row![
             text("LIBRARY").size(13).color(ui::dim()),
             text(format!("{} games", self.games.len())).size(13).color(ui::cyan()),
         ]
         .spacing(10);
+        if self.zen {
+            heading = heading.push(
+                text("Zen mode: click a game to launch it. Nothing runs in the background.")
+                    .size(12)
+                    .color(ui::dim()),
+            );
+        }
 
         let main = column![
             heading,
-            scrollable(grid).width(Length::Fill).height(Length::Fill)
+            slim_scroll(grid).width(Length::Fill).height(Length::Fill)
         ]
         .spacing(12)
         .width(Length::Fill);
@@ -1454,12 +1510,30 @@ impl App {
 
     fn specs_card<'a>(&self) -> Element<'a, Message> {
         let dim = ui::dim();
+        let full = self.show_full_specs;
         let body: Element<Message> = match &self.specs {
             None => text("Reading your PC details...").size(12).color(dim).into(),
             Some(sp) if !sp.ok => text("Could not read hardware details on this PC.")
                 .size(12)
                 .color(dim)
                 .into(),
+            Some(sp) if !full => {
+                let mut c = column![].spacing(10);
+                c = c.push(spec_block("CPU", sp.cpu_short.clone(), vec![sp.cpu_short_detail.clone()]));
+                if !sp.ram_short.is_empty() {
+                    c = c.push(spec_block("RAM", sp.ram_short.clone(), vec![]));
+                }
+                if !sp.gpus_short.is_empty() {
+                    c = c.push(spec_block("GPU", sp.gpus_short[0].clone(), sp.gpus_short[1..].to_vec()));
+                }
+                if !sp.disks_short.is_empty() {
+                    c = c.push(spec_block("STORAGE", sp.disks_short[0].clone(), sp.disks_short[1..].to_vec()));
+                }
+                if !sp.board_short.is_empty() {
+                    c = c.push(spec_block("BOARD / OS", sp.board_short.clone(), vec![sp.os_short.clone()]));
+                }
+                c.into()
+            }
             Some(sp) => {
                 let mut c = column![].spacing(10);
                 let mut cpu_extra = vec![sp.cpu_detail.clone()];
@@ -1489,15 +1563,25 @@ impl App {
                 c.into()
             }
         };
-        container(column![text("YOUR PC").size(12).color(dim), body].spacing(10))
-            .padding(14)
-            .width(Length::Fill)
-            .style(ui::inset)
-            .into()
-    }
-
-    fn stats_block<'a>(&self) -> Element<'a, Message> {
-        column![self.cpu_card(), self.ram_card()].spacing(12).into()
+        container(
+            column![
+                row![
+                    text("YOUR PC").size(12).color(dim),
+                    horizontal_space(),
+                    toggler(full)
+                        .label("Full hardware details")
+                        .text_size(12.0)
+                        .on_toggle(Message::ToggleFullSpecs),
+                ]
+                .align_y(iced::Alignment::Center),
+                body
+            ]
+            .spacing(10),
+        )
+        .padding(14)
+        .width(Length::Fill)
+        .style(ui::inset)
+        .into()
     }
 
     fn view_performance(&self) -> Element<'_, Message> {
@@ -1519,7 +1603,7 @@ impl App {
                     .color(dim),
             );
         }
-        let col1 = container(scrollable(col1))
+        let col1 = container(slim_scroll(col1))
             .padding(18)
             .width(Length::Fixed(300.0))
             .height(Length::Fill)
@@ -1532,7 +1616,7 @@ impl App {
         if self.disks.is_empty() {
             disk_list = disk_list.push(text("Reading disks...").size(13).color(dim));
         }
-        let col2 = container(scrollable(
+        let col2 = container(slim_scroll(
             column![
                 text("GRAPHICS & STORAGE").size(13).color(dim),
                 self.gpu_card(),
@@ -1623,13 +1707,13 @@ impl App {
             column![
                 row![
                     text("BACKGROUND APPS (BY MEMORY)").size(13).color(dim),
+                    info("Efficiency mode lowers an app's priority but keeps it open (safest). Close asks it to quit like the X button. Force close ends it instantly and unsaved work is lost."),
                     horizontal_space(),
                     text(format!("{n} selected")).size(13).color(dim)
-                ],
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center),
                 actions,
-                text("Efficiency mode lowers an app's priority but keeps it open (safest). Close asks it to quit like the X button. Force close ends it instantly and unsaved work is lost.")
-                    .size(11)
-                    .color(dim),
                 row![
                     toggler(self.show_protected)
                         .label("Show protected system processes")
@@ -1640,7 +1724,7 @@ impl App {
                         .style(ui::ghost_btn),
                 ]
                 .align_y(iced::Alignment::Center),
-                scrollable(list).height(Length::Fill),
+                slim_scroll(list).height(Length::Fill),
             ]
             .spacing(12),
         )
@@ -1679,7 +1763,7 @@ impl App {
         let id = g.id();
         let gs = self.game_settings.get(&id).cloned().unwrap_or_default();
 
-        // ---- game settings ----
+        // ---- game settings (accordion) ----
         let close_label = match gs.close_mode {
             1 => "Always close",
             2 => "Never close",
@@ -1696,9 +1780,8 @@ impl App {
                 if gs.profile_apps.len() > 4 { ", ..." } else { "" }
             )
         };
-        let settings_box = section(
+        let settings_inner = section(
             column![
-                text("GAME SETTINGS").size(12).color(dim),
                 text_input("Launch options, e.g. -windowed", &gs.launch_args)
                     .on_input(Message::ArgsChanged)
                     .padding(8),
@@ -1727,8 +1810,9 @@ impl App {
             .spacing(10)
             .into(),
         );
+        let settings_box = accordion("GAME SETTINGS", self.open_settings, Message::ToggleSettings, settings_inner, None);
 
-        // ---- save backups ----
+        // ---- save backups (accordion) ----
         let has_path = gs.save_path.is_some();
         let save_line = match &gs.save_path {
             Some(p) => format!("Save folder: {}", p.display()),
@@ -1740,9 +1824,8 @@ impl App {
             backups.len(),
             backups.first().cloned().unwrap_or_else(|| "none".to_string())
         );
-        let backup_box = section(
+        let backup_inner = section(
             column![
-                text("SAVE BACKUPS (LOCAL)").size(12).color(dim),
                 text(save_line).size(12).color(dim),
                 row![
                     button(text("Choose folder").size(12))
@@ -1757,9 +1840,6 @@ impl App {
                 ]
                 .spacing(6),
                 text(backup_line).size(12).color(dim),
-                text("Backups only COPY files into a separate folder. Kilonix never overwrites, moves or deletes your saves. To restore, copy the files back yourself.")
-                    .size(11)
-                    .color(dim),
                 toggler(gs.backup_on_play)
                     .label("Back up saves before playing")
                     .on_toggle(Message::BackupOnPlayToggled),
@@ -1767,9 +1847,17 @@ impl App {
             .spacing(10)
             .into(),
         );
+        let backup_box = accordion(
+            "SAVE BACKUPS",
+            self.open_backups,
+            Message::ToggleBackups,
+            backup_inner,
+            Some("Backups only COPY files into a separate folder. Kilonix never overwrites, moves or deletes your saves. To restore, copy the files back yourself."),
+        );
 
+        // ---- Steam client-only button ----
         let client_btn: Element<Message> = if g.source == Source::Steam {
-            column![
+            row![
                 button(
                     text("Run Main Client Only")
                         .size(14)
@@ -1780,20 +1868,26 @@ impl App {
                 .padding([10, 24])
                 .width(Length::Fill)
                 .style(ui::ghost_btn),
-                text("Starts Steam without its web interface (no store, chat or overlay), then launches this game. Can save a few hundred MB of RAM and suits single-player games. The Steam overlay (Shift+Tab) and friend invites through it won't work; a game's own invite screen may still work. Experimental: if a game won't start, use PLAY. Needs Steam set to stay signed in.")
-                    .size(11)
-                    .color(ui::dim()),
+                info("Starts Steam without its web interface (no store, chat or overlay), then launches this game. Can save a few hundred MB of RAM and suits single-player games. The Steam overlay (Shift+Tab) and friend invites through it won't work; a game's own invite screen may still work. Experimental: if a game won't start, use PLAY. Needs Steam set to stay signed in."),
             ]
-            .spacing(6)
+            .spacing(8)
+            .align_y(iced::Alignment::Center)
             .into()
         } else {
             column![].into()
         };
 
-        container(scrollable(
+        let head = row![
+            art_view(g),
+            column![text(&g.name).size(22), tag(&g.source)]
+                .spacing(8)
+                .width(Length::Fill),
+        ]
+        .spacing(14);
+
+        container(quiet_scroll(
             column![
-                text(&g.name).size(24),
-                tag(&g.source),
+                head,
                 button(
                     text("PLAY")
                         .size(20)
@@ -1807,8 +1901,6 @@ impl App {
                 client_btn,
                 settings_box,
                 backup_box,
-                text("SYSTEM (LIVE)").size(12).color(dim),
-                self.stats_block(),
             ]
             .spacing(14),
         ))
@@ -2110,4 +2202,66 @@ fn hide_window(c: &mut Command) {
         c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     let _ = c;
+}
+
+/// Small round "i" that shows a longer explanation on hover.
+fn info<'a>(msg: &'static str) -> Element<'a, Message> {
+    let icon = container(text("i").size(11))
+        .padding([2, 7])
+        .style(ui::pill(Color::from_rgb8(0x2A, 0x30, 0x3C)));
+    iced::widget::tooltip(
+        icon,
+        container(text(msg).size(12))
+            .padding(10)
+            .width(Length::Fixed(300.0))
+            .style(ui::panel),
+        iced::widget::tooltip::Position::Left,
+    )
+    .into()
+}
+
+/// A collapsible section: a clickable header, with the content shown only when open.
+fn accordion<'a>(
+    title: &'static str,
+    open: bool,
+    toggle: Message,
+    inner: Element<'a, Message>,
+    tip: Option<&'static str>,
+) -> Element<'a, Message> {
+    let header_btn = button(
+        row![
+            text(title).size(12).color(ui::dim()),
+            horizontal_space(),
+            text(if open { "-" } else { "+" }).size(15).color(ui::cyan()),
+        ]
+        .align_y(iced::Alignment::Center),
+    )
+    .on_press(toggle)
+    .width(Length::Fill)
+    .padding([8, 12])
+    .style(ui::ghost_btn);
+
+    let mut head = row![header_btn].spacing(8).align_y(iced::Alignment::Center);
+    if let Some(t) = tip {
+        head = head.push(info(t));
+    }
+    if open {
+        column![head, inner].spacing(8).into()
+    } else {
+        head.into()
+    }
+}
+
+/// Scroll area with a thin, unobtrusive bar.
+fn slim_scroll<'a>(content: impl Into<Element<'a, Message>>) -> iced::widget::Scrollable<'a, Message> {
+    scrollable(content).direction(scrollable::Direction::Vertical(
+        scrollable::Scrollbar::new().width(5.0).scroller_width(5.0).margin(2.0),
+    ))
+}
+
+/// Scroll area with no visible bar (mouse wheel still scrolls).
+fn quiet_scroll<'a>(content: impl Into<Element<'a, Message>>) -> iced::widget::Scrollable<'a, Message> {
+    scrollable(content).direction(scrollable::Direction::Vertical(
+        scrollable::Scrollbar::new().width(0.0).scroller_width(0.0).margin(0.0),
+    ))
 }

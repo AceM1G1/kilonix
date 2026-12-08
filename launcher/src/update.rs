@@ -66,13 +66,7 @@ pub fn check(repo_url: &str, current: &str) -> Result<UpdateInfo, String> {
         }
     }
     let (ver, r) = best.ok_or_else(|| "No release found on GitHub yet.".to_string())?;
-    let notes: String = r
-        .get("body")
-        .and_then(|x| x.as_str())
-        .unwrap_or("")
-        .chars()
-        .take(500)
-        .collect();
+    let notes = clean_notes(r.get("body").and_then(|x| x.as_str()).unwrap_or(""));
     Ok(UpdateInfo {
         latest: ver.to_string(),
         newer: ver > cur,
@@ -125,4 +119,63 @@ pub fn parse_time(s: &str) -> Option<u32> {
     } else {
         None
     }
+}
+
+// ---------- release notes: strip markdown ----------
+
+fn strip_links(s: &str) -> String {
+    // "[text](url)" -> "text"
+    let chars: Vec<char> = s.chars().collect();
+    let mut res = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '[' {
+            if let Some(close) = chars[i..].iter().position(|&c| c == ']') {
+                let c = i + close;
+                if c + 1 < chars.len() && chars[c + 1] == '(' {
+                    if let Some(end) = chars[c + 1..].iter().position(|&c2| c2 == ')') {
+                        res.extend(&chars[i + 1..c]);
+                        i = c + 1 + end + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        res.push(chars[i]);
+        i += 1;
+    }
+    res
+}
+
+/// Turns GitHub markdown into plain, readable text.
+fn clean_notes(raw: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let mut l = line.trim().to_string();
+        if l.is_empty() {
+            if out.last().map_or(false, |x| !x.is_empty()) {
+                out.push(String::new());
+            }
+            continue;
+        }
+        if l.to_lowercase().contains("full changelog") {
+            continue;
+        }
+        l = l.trim_start_matches('#').trim().to_string();
+        if let Some(rest) = l.strip_prefix("* ").or_else(|| l.strip_prefix("- ")) {
+            l = format!("- {rest}");
+        }
+        l = l.replace("**", "").replace("__", "").replace('`', "");
+        l = strip_links(&l);
+        l = l.split_whitespace().filter(|w| !w.starts_with("http")).collect::<Vec<_>>().join(" ");
+        l = l.replace('*', "");
+        if l.ends_with(" in") {
+            l.truncate(l.len() - 3);
+        }
+        if !l.is_empty() {
+            out.push(l);
+        }
+    }
+    let joined = out.join("\n").trim().to_string();
+    joined.chars().take(500).collect()
 }
