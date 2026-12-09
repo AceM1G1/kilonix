@@ -1,0 +1,25 @@
+Kilonix - what it does and what it doesn't touch
+
+Kilonix is a lightweight game library and PC optimizer. This is an early beta.
+
+WHAT IT DOES
+- Finds your Steam and Epic games and any .exe you add, and launches them from one place.
+- Shows live CPU, RAM and GPU usage, disk space and your PC specs.
+- Lists background apps by memory use. Only when you click, it can put an app in Efficiency mode (lower priority), ask it to close, or force it to close.
+- Keeps per-game settings: launch options, an optimizer profile applied when you press Play, and local save backups.
+- Cleanup: shows duplicate files and leftover files it finds. It deletes nothing by itself.
+- Checks GitHub for new versions when you click "Check for updates" (or once a day if you turn that on) and can install an update when you click "Install Update and Restart".
+
+WHAT IT DOES NOT DO
+- It sends no files, personal data or telemetry anywhere. Its only network use is talking to GitHub for updates (as described above). Like any web request, this lets GitHub see your IP address.
+- It never edits, overwrites or moves your game files.
+- Save backups only COPY files into Kilonix's own backup folder. Restoring is done by you, by copying files back.
+- It reads the list of installed programs from the Windows registry and never writes to the registry.
+- Cleanup moves items to the Recycle Bin only after you confirm, and you can restore them.
+- Windows, security software, drivers and anti-cheat processes are protected and cannot be selected.
+
+WHERE YOUR DATA IS
+- Settings: %APPDATA%\Kilonix
+- Backups and image cache: %LOCALAPPDATA%\Kilonix
+
+You can uninstall Kilonix at any time from Windows Settings > Apps.

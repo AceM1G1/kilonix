@@ -1,0 +1,38 @@
+KILONIX - TERMS OF USE (BETA)
+
+1. What this is
+Kilonix ("the Software") is a game library and PC optimization tool for Windows. It is an early beta test version, provided for evaluation.
+
+2. Beta software, no warranty
+The Software is provided "AS IS" and "AS AVAILABLE", without warranties of any kind, express or implied, including fitness for a particular purpose and non-infringement. Beta software may contain bugs, may behave unexpectedly, and may change or stop working at any time.
+
+3. Your responsibility
+You use the Software at your own risk. In particular:
+- Closing or force-closing a program can cause unsaved work to be lost. You choose which programs to affect.
+- Efficiency mode changes how Windows schedules a program. Programs may run slower while it is on.
+- Cleanup only lists items. Items you choose are moved to the Recycle Bin. Please check each location before you confirm.
+- Save backups are copies. Keep your own backups of anything important.
+- Starting or modifying software that interacts with online games may be restricted by the terms of those games. You are responsible for following them.
+
+4. Limitation of liability
+To the maximum extent allowed by law, the authors and contributors are not liable for any loss of data, loss of profits, hardware or software problems, or any other damages arising from the use of, or inability to use, the Software.
+
+5. Privacy
+The Software sends no files, personal data or telemetry. It connects to GitHub only to check for, and download, updates, when you click the buttons for that (or once a day, if you turn the daily check on). GitHub can see your IP address when this happens. Data created by the Software stays on your PC: settings in %APPDATA%\Kilonix and backups and cache in %LOCALAPPDATA%\Kilonix. Future versions may add optional accounts; if so, this section and your consent will be updated first.
+
+6. Updates
+Installing an update replaces the Software's own program file and keeps a copy of the previous version in %LOCALAPPDATA%\Kilonix\previous. You decide when to install updates.
+
+7. Third-party names
+Steam, Epic Games and other names are trademarks of their owners. Kilonix is not affiliated with, endorsed by or sponsored by them.
+
+8. Source code license and name
+The source code of Kilonix is released under the MIT License (see the LICENSE file installed with the Software). The MIT License does not give you rights to the name "Kilonix" or its logo. The source code of Kilonix is released under the MIT License (see the LICENSE file installed with the Software). The MIT License does not give you rights to the name "Kilonix" or its logo.
+
+9. Contact and changes
+Questions and bug reports: https://github.com/AceM1G1/kilonix/issues and https://discord.gg/hWqHF3xc. These terms may change in future versions.
+
+10. Governing law
+These terms are governed by the laws of India, and any disputes shall be subject to the exclusive jurisdiction of the courts in Faridabad, Haryana, India."
+
+By clicking "I accept the agreement" you confirm you have read and agree to these terms.

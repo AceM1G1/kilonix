@@ -1,6 +1,6 @@
 [package]
 name = "launcher"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.5"
 edition = "2021"
 
 [dependencies]
@@ -13,6 +13,8 @@ dirs = "5"
 rfd = "0.15"
 ureq = "2"
 semver = "1"
+self-replace = "1"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 sha2 = "0.10"
 trash = "5"
 winreg = "0.52"
@@ -20,3 +22,6 @@ winreg = "0.52"
 [[bin]]
 name = "kilonix"
 path = "src/main.rs"
+
+[build-dependencies]
+winresource = "0.1"

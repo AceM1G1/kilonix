@@ -18,7 +18,7 @@ jobs:
       - name: Build
         run: cargo build --release -p launcher
 
-      - name: Package
+      - name: Package zip
         shell: pwsh
         run: |
           $v = "${{ github.ref_name }}"
@@ -30,11 +30,26 @@ jobs:
           $hash = (Get-FileHash "$dir.zip" -Algorithm SHA256).Hash
           "$hash  $dir.zip" | Out-File "$dir.zip.sha256.txt" -Encoding ascii
 
+      - name: Build installer
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $iscc = (Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe", "$env:ProgramFiles\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          if (-not $iscc) { throw "Inno Setup compiler not found" }
+          $v = "${{ github.ref_name }}".TrimStart('v')
+          & $iscc "/DAppVersion=$v" installer\kilonix.iss
+          if ($LASTEXITCODE -ne 0) { throw "Installer build failed" }
+          $setup = "dist\Kilonix-Setup-v$v.exe"
+          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
+          "$hash  Kilonix-Setup-v$v.exe" | Out-File "$setup.sha256.txt" -Encoding ascii
+
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           files: |
             Kilonix-*.zip
             Kilonix-*.zip.sha256.txt
+            dist/Kilonix-Setup-*.exe
+            dist/Kilonix-Setup-*.exe.sha256.txt
           prerelease: ${{ contains(github.ref_name, 'beta') }}
           generate_release_notes: true
