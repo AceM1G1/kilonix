@@ -10,6 +10,7 @@ mod scanner;
 mod settings;
 mod ui;
 mod update;
+mod updater;
 
 use iced::widget::image::Handle;
 use iced::widget::{
@@ -125,6 +126,8 @@ struct App {
     open_settings: bool,
     open_backups: bool,
     show_full_specs: bool,
+    installing: bool,
+    install_error: String,
 }
 
 #[derive(Debug, Clone)]
@@ -196,6 +199,8 @@ enum Message {
     ToggleSettings,
     ToggleBackups,
     ToggleFullSpecs(bool),
+    InstallUpdate,
+    InstallDone(Result<(), String>),
     PlayClientOnly(usize),
     BackupOnPlayToggled(bool),
 }
@@ -252,6 +257,8 @@ impl App {
             open_settings: false,
             open_backups: false,
             show_full_specs: false,
+            installing: false,
+            install_error: String::new(),
             logo: Handle::from_bytes(LOGO.to_vec()),
         }
     }
@@ -407,7 +414,7 @@ impl App {
             subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick));
             subs.push(iced::time::every(Duration::from_secs(3)).map(|_| Message::ProcTick));
         }
-        if self.scanning_manual {
+        if self.scanning_manual || self.installing {
             subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::ScanTick));
         }
         if self.settings.auto_check {
@@ -548,7 +555,8 @@ impl App {
             Message::OpenBackups => {
                 if let Some((name, id, _)) = self.sel_game() {
                     match backup::existing_root(&name, &id) {
-                        Some(p) => open_folder(&p),
+                        Some(p) => open_folder(p.as_ref()),
+
                         None => self.status = "No backups yet for this game.".to_string(),
                     }
                 }
@@ -766,6 +774,31 @@ impl App {
             Message::ToggleSettings => self.open_settings = !self.open_settings,
             Message::ToggleBackups => self.open_backups = !self.open_backups,
             Message::ToggleFullSpecs(v) => self.show_full_specs = v,
+            Message::InstallUpdate => {
+                if let UpdateState::Done(info) = &self.update {
+                    if info.newer && !self.installing {
+                        self.installing = true;
+                        self.install_error.clear();
+                        let info = info.clone();
+                        return Task::perform(
+                            async move { updater::install(&info, REPO_URL, VERSION) },
+                            Message::InstallDone,
+                        );
+                    }
+                }
+            }
+            Message::InstallDone(res) => {
+                self.installing = false;
+                match res {
+                    Ok(()) => match std::env::current_exe().and_then(|exe| Command::new(exe).spawn()) {
+                        Ok(_) => return iced::exit(),
+                        Err(_) => {
+                            self.install_error = "Updated, but Kilonix could not restart itself. Please open it again.".to_string();
+                        }
+                    },
+                    Err(e) => self.install_error = e,
+                }
+            }
             Message::OpenUrl(u) => {
                 if u.contains("YOUR-GITHUB-USERNAME") {
                     self.status = "The GitHub link is not set yet (REPO_URL in main.rs).".to_string();
@@ -1298,18 +1331,43 @@ impl App {
                 .into(),
             UpdateState::Checking => text("Checking GitHub...").size(13).color(ui::cyan()).into(),
             UpdateState::Failed(e) => text(e.clone()).size(13).color(ui::amber()).into(),
-            UpdateState::Done(i) if i.newer => column![
-                text(format!("Update available: {} (you have {VERSION})", i.latest))
-                    .size(14)
-                    .color(ui::cyan()),
-                text(i.notes.clone()).size(12).color(dim),
-                button(text("Open download page").size(13))
-                    .padding([8, 16])
-                    .on_press(Message::OpenUrl(i.page.clone()))
-                    .style(ui::primary_btn),
-            ]
-            .spacing(8)
-            .into(),
+            UpdateState::Done(i) if i.newer => {
+                let can_install = i.zip_url.is_some() && i.sha_url.is_some();
+                let mut c = column![
+                    text(format!("Update available: {} (you have {VERSION})", i.latest))
+                        .size(14)
+                        .color(ui::cyan()),
+                    text(i.notes.clone()).size(12).color(dim),
+                ]
+                .spacing(8);
+                if self.installing {
+                    c = c.push(text(updater::progress_text()).size(13).color(ui::cyan()));
+                } else if can_install {
+                    c = c.push(
+                        button(text("Install Update & Restart").size(13))
+                            .padding([8, 16])
+                            .on_press(Message::InstallUpdate)
+                            .style(ui::primary_btn),
+                    );
+                    c = c.push(
+                        text("Downloads the new version from this project's GitHub release, checks its SHA-256 checksum, replaces Kilonix and restarts it. Your settings and data are kept.")
+                            .size(11)
+                            .color(dim),
+                    );
+                }
+                if !self.install_error.is_empty() {
+                    c = c.push(text(self.install_error.clone()).size(12).color(ui::amber()));
+                }
+                if !self.installing {
+                    c = c.push(
+                        button(text("Open download page").size(11))
+                            .padding([4, 10])
+                            .on_press(Message::OpenUrl(i.page.clone()))
+                            .style(ui::ghost_btn),
+                    );
+                }
+                c.into()
+            }
             UpdateState::Done(i) => text(format!(
                 "You're up to date ({VERSION}). Latest on GitHub: {}. Checked at {}.",
                 i.latest, self.update_checked_at
@@ -1342,7 +1400,8 @@ impl App {
 
         let touches = column![
             text("WHAT KILONIX DOES AND DOESN'T TOUCH").size(12).color(dim),
-            bullet("It sends no files, personal data or telemetry. Its only network use is checking GitHub for a new version: when you click 'Check for updates', or once a day if you turn that on (off by default)."),
+            bullet("It sends no files, personal data or telemetry. Its only network use is GitHub: checking for a new version when you click 'Check for updates' (or once a day if you turn that on, off by default), and downloading an update when you click 'Install Update & Restart'."),
+            bullet("Installing an update replaces Kilonix's own program file (kilonix.exe) and keeps a copy of the old version in %LOCALAPPDATA%\\Kilonix\\previous."),
             bullet("Links open in your browser only when you click them."),
             bullet("It never edits, overwrites or moves your game files."),
             bullet("Save backups only COPY files into Kilonix's own backup folder."),

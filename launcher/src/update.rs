@@ -10,6 +10,9 @@ pub struct UpdateInfo {
     pub newer: bool,
     pub notes: String,
     pub page: String,
+    pub zip_url: Option<String>,
+    pub sha_url: Option<String>,
+    pub zip_name: String,
 }
 
 fn api_url(repo_url: &str) -> Option<String> {
@@ -67,7 +70,26 @@ pub fn check(repo_url: &str, current: &str) -> Result<UpdateInfo, String> {
     }
     let (ver, r) = best.ok_or_else(|| "No release found on GitHub yet.".to_string())?;
     let notes = clean_notes(r.get("body").and_then(|x| x.as_str()).unwrap_or(""));
+    // The release assets our workflow publishes: Kilonix-v<version>.zip and its .sha256.txt
+    let zip_name = format!("Kilonix-v{ver}.zip");
+    let sha_name = format!("{zip_name}.sha256.txt");
+    let mut zip_url = None;
+    let mut sha_url = None;
+    if let Some(assets) = r.get("assets").and_then(|a| a.as_array()) {
+        for a in assets {
+            let name = a.get("name").and_then(|x| x.as_str()).unwrap_or("");
+            let url = a.get("browser_download_url").and_then(|x| x.as_str()).unwrap_or("");
+            if name == zip_name {
+                zip_url = Some(url.to_string());
+            } else if name == sha_name {
+                sha_url = Some(url.to_string());
+            }
+        }
+    }
     Ok(UpdateInfo {
+        zip_url,
+        sha_url,
+        zip_name,
         latest: ver.to_string(),
         newer: ver > cur,
         notes,
